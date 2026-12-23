@@ -1,0 +1,277 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Business profile, branding, billing plan, tax settings, payment links, and public booking schedule owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "businessName": { "type": "string", "maxLength": 120 },
+        "slug": { "type": "string", "maxLength": 64, "pattern": "^[a-z0-9-]+$" },
+        "ownerName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "brandColor": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "language": { "type": "string", "enum": ["tr", "en"] },
+        "defaultCurrency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "plan": { "type": "string", "enum": ["free", "pro", "business"] },
+        "taxRate": { "type": "number", "minimum": 0, "maximum": 50 },
+        "withholdingRate": { "type": "number", "minimum": 0, "maximum": 50 },
+        "iban": { "type": "string", "maxLength": 64 },
+        "paymentLinkUrl": { "type": "string", "maxLength": 300 },
+        "bookingTitle": { "type": "string", "maxLength": 120 },
+        "bookingDurationMin": { "type": "number", "minimum": 15, "maximum": 240 },
+        "bookingPrice": { "type": "number", "minimum": 0, "maximum": 1000000 },
+        "bookingStartHour": { "type": "number", "minimum": 0, "maximum": 23 },
+        "bookingEndHour": { "type": "number", "minimum": 1, "maximum": 24 },
+        "bookingDays": { "type": "array", "maxItems": 7 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "businessName",
+        "slug",
+        "ownerName",
+        "language",
+        "defaultCurrency",
+        "plan",
+        "taxRate",
+        "withholdingRate",
+        "bookingTitle",
+        "bookingDurationMin",
+        "bookingPrice",
+        "bookingStartHour",
+        "bookingEndHour",
+        "bookingDays",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "CRM contact and deal opportunity tracked across sales pipeline stages.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "company": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "stage": { "type": "string", "enum": ["lead", "contacted", "proposal", "negotiation", "won", "lost"] },
+        "dealValue": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "source": { "type": "string", "enum": ["organic", "referral", "booking", "outbound", "social"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "nextFollowUp": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "name", "stage", "dealValue", "currency", "source", "createdAt", "updatedAt"]
+    },
+    "Proposal": {
+      "title": "Proposal",
+      "description": "Client proposal with line items, public share token, view telemetry, and digital e-signature verification.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "clientEmail": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 160 },
+        "shareToken": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "status": { "type": "string", "enum": ["draft", "sent", "viewed", "signed", "declined"] },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "items": { "type": "array", "maxItems": 15 },
+        "discountPercent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "taxRate": { "type": "number", "minimum": 0, "maximum": 50 },
+        "subtotal": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "taxAmount": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "total": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "scopeSummary": { "type": "string", "maxLength": 4000 },
+        "terms": { "type": "string", "maxLength": 2500 },
+        "validUntil": { "type": "string", "maxLength": 40 },
+        "viewCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "lastViewedAt": { "type": "string", "maxLength": 40 },
+        "signedAt": { "type": "string", "maxLength": 40 },
+        "signerName": { "type": "string", "maxLength": 120 },
+        "signatureDataUrl": { "type": "string", "maxLength": 120000 },
+        "signatureHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "clientName",
+        "title",
+        "shareToken",
+        "status",
+        "currency",
+        "items",
+        "discountPercent",
+        "taxRate",
+        "subtotal",
+        "taxAmount",
+        "total",
+        "viewCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Multi-currency invoice with VAT/KDV, withholding/Stopaj tax support, PDF export, and payment tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "proposalId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "clientEmail": { "type": "string", "maxLength": 160 },
+        "clientTaxId": { "type": "string", "maxLength": 40 },
+        "shareToken": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "status": { "type": "string", "enum": ["draft", "sent", "paid", "overdue"] },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "items": { "type": "array", "maxItems": 15 },
+        "taxRate": { "type": "number", "minimum": 0, "maximum": 50 },
+        "withholdingRate": { "type": "number", "minimum": 0, "maximum": 50 },
+        "subtotal": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "taxAmount": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "withholdingAmount": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "total": { "type": "number", "minimum": 0, "maximum": 100000000 },
+        "issueDate": { "type": "string", "maxLength": 40 },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "maxLength": 40 },
+        "paymentMethod": { "type": "string", "enum": ["card", "iban", "stripe", "iyzico", "cash"] },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "viewCount": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "invoiceNumber",
+        "clientName",
+        "shareToken",
+        "status",
+        "currency",
+        "items",
+        "taxRate",
+        "withholdingRate",
+        "subtotal",
+        "taxAmount",
+        "withholdingAmount",
+        "total",
+        "issueDate",
+        "dueDate",
+        "paymentMethod",
+        "viewCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookingSlug": {
+      "title": "BookingSlug",
+      "description": "Server-owned uniqueness reservation mapping a custom booking slug to an ownerId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Scheduled client meeting or paid consultation created from public booking page or manually.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "clientEmail": { "type": "string", "maxLength": 160 },
+        "clientPhone": { "type": "string", "maxLength": 40 },
+        "serviceTitle": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "startTime": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{2}:[0-9]{2}$" },
+        "durationMin": { "type": "integer", "minimum": 15, "maximum": 240 },
+        "price": { "type": "number", "minimum": 0, "maximum": 1000000 },
+        "currency": { "type": "string", "enum": ["TRY", "USD", "EUR"] },
+        "status": { "type": "string", "enum": ["confirmed", "completed", "cancelled"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "source": { "type": "string", "enum": ["public_link", "manual"] },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "clientName",
+        "clientEmail",
+        "serviceTitle",
+        "date",
+        "startTime",
+        "durationMin",
+        "price",
+        "currency",
+        "status",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiScript": {
+      "title": "AiScript",
+      "description": "Generated AI sales closer proposal pitches, WhatsApp/email follow-ups, pricing tiers, and objection handlers.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["proposal_pitch", "whatsapp_followup", "cold_email", "pricing_tiers", "objection_handler"] },
+        "language": { "type": "string", "enum": ["tr", "en"] },
+        "industry": { "type": "string", "maxLength": 120 },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "offerSummary": { "type": "string", "maxLength": 600 },
+        "budget": { "type": "string", "maxLength": 60 },
+        "generatedContent": { "type": "string", "maxLength": 8000 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "ownerId",
+        "type",
+        "language",
+        "industry",
+        "clientName",
+        "offerSummary",
+        "generatedContent",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{ownerId}": {
+      "schema": "Workspace",
+      "description": "Per-user business profile, billing tier, tax defaults, and booking configuration."
+    },
+    "/bookingSlugs/{slug}": {
+      "schema": "BookingSlug",
+      "description": "Server-owned uniqueness lock for custom public booking slugs."
+    },
+    "/clients/{clientId}": {
+      "schema": "Client",
+      "description": "Owner-scoped CRM contacts and sales pipeline deals."
+    },
+    "/proposals/{proposalId}": {
+      "schema": "Proposal",
+      "description": "Owner-scoped client proposals keyed by unique shareToken with e-signature and view telemetry."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": "Invoice",
+      "description": "Owner-scoped multi-currency invoices keyed by unique shareToken with VAT/KDV and withholding calculations."
+    },
+    "/bookings/{bookingId}": {
+      "schema": "Booking",
+      "description": "Owner-scoped appointments booked via shareable booking link or manually."
+    },
+    "/aiScripts/{scriptId}": {
+      "schema": "AiScript",
+      "description": "Owner-scoped saved AI Sales Closer outputs and outreach scripts."
+    }
+  }
+}

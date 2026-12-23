@@ -1,0 +1,393 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - workspaces/{ownerId}: ownerId (string <=128, immutable), businessName (string 1..120),
+//   slug (string 4..64, created as 'ws-' + ownerId, immutable on client; customized via server transaction),
+//   ownerName (string <=100), email (optional string <=160), brandColor (string #RRGGBB), language ('tr'|'en'),
+//   defaultCurrency ('TRY'|'USD'|'EUR'), plan ('free'|'pro'|'business', created 'free', immutable on client),
+//   taxRate (number 0..50), withholdingRate (number 0..50), iban (optional string <=64),
+//   paymentLinkUrl (optional string <=300), bookingTitle (string 1..120), bookingDurationMin (int 15..240),
+//   bookingPrice (number 0..1000000), bookingStartHour (int 0..23), bookingEndHour (int 1..24),
+//   bookingDays (list of unique ints in [0..6]), createdAt (string <=40, immutable), updatedAt (string <=40).
+// - bookingSlugs/{slug}: Server-owned atomic uniqueness registry mapping custom booking slug -> ownerId.
+// - clients/{clientId}: ownerId (string <=128, immutable), name (string 1..120), company (optional string <=120),
+//   email (optional string <=160), phone (optional string <=40), stage (enum), dealValue (number 0..100000000),
+//   currency (enum), source (enum), notes (optional string <=2000), nextFollowUp (optional string <=40),
+//   createdAt (immutable), updatedAt.
+// - proposals/{proposalId}: Document ID MUST equal shareToken (16..64 chars) guaranteeing global uniqueness.
+//   ownerId (immutable), clientId (optional verified owned client, immutable), clientName (1..120),
+//   clientEmail (optional <=160), title (1..160), shareToken (16..64, immutable), status (enum), currency (enum),
+//   items (list 1..15 of strictly validated LineItem maps), discountPercent (0..100), taxRate (0..50),
+//   subtotal/taxAmount/total (0..100000000), scopeSummary (optional <=4000), terms (optional <=2500),
+//   validUntil (optional <=40), viewCount (int 0..1000000, server-managed), lastViewedAt/signedAt/signerName/
+//   signatureDataUrl/signatureHash (server-managed, immutable from client), createdAt (immutable), updatedAt.
+// - invoices/{invoiceId}: Document ID MUST equal shareToken (16..64 chars) guaranteeing global uniqueness.
+//   ownerId (immutable), clientId/proposalId (optional verified owned refs, immutable), invoiceNumber (1..40),
+//   clientName (1..120), clientEmail (optional <=160), clientTaxId (optional <=40), shareToken (16..64, immutable),
+//   status (enum), currency (enum), items (list 1..15 of strictly validated LineItem maps),
+//   taxRate/withholdingRate (0..50), subtotal/taxAmount/withholdingAmount/total (0..100000000),
+//   issueDate/dueDate (8..40), paidAt (optional <=40), paymentMethod (enum), notes (optional <=1500),
+//   viewCount (int, server-managed), createdAt (immutable), updatedAt.
+// - bookings/{bookingId}: ownerId (immutable), clientName (1..120), clientEmail (3..160), clientPhone (optional <=40),
+//   serviceTitle (1..120), date (YYYY-MM-DD), startTime (HH:mm), durationMin (int 15..240), price (0..1000000),
+//   currency (enum), status (enum), notes (optional <=1000), source ('public_link'|'manual', immutable),
+//   createdAt (immutable), updatedAt.
+// - aiScripts/{scriptId}: Server-owned AI Sales Closer records created via verified Admin SDK endpoint.
+//
+// Access Matrix:
+// - workspaces/{ownerId}: get/delete: owner; list: deny; create: owner (plan=='free', slug=='ws-'+ownerId); update: owner (ownerId/plan/slug/createdAt immutable)
+// - bookingSlugs/{slug}: read/write: server-only (Admin SDK transaction)
+// - clients/{clientId}: get/list/create/update/delete: owner (ownerId == request.auth.uid)
+// - proposals/{proposalId}: get/list/create/update/delete: owner (proposalId==shareToken, clientId ownership verified, telemetry & e-sign immutable)
+// - invoices/{invoiceId}: get/list/create/update/delete: owner (invoiceId==shareToken, clientId/proposalId ownership verified, viewCount immutable)
+// - bookings/{bookingId}: get/list/create/update/delete: owner (client create requires source=='manual'; public bookings via Admin SDK)
+// - aiScripts/{scriptId}: get/list/delete: owner; create/update: server-only (Admin SDK)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isCurrency(val) {
+      return val is string && val in ['TRY', 'USD', 'EUR'];
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalUrl(data, key, maxLen) {
+      return !(key in data)
+        || (data[key] is string && data[key].size() == 0)
+        || (data[key] is string && data[key].size() <= maxLen && (data[key].matches('^https://.*') || data[key].matches('^http://.*')));
+    }
+
+    function isValidIso(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function isOwnedClientOrEmpty(data) {
+      return !('clientId' in data)
+        || data.clientId == ''
+        || (data.clientId is string
+          && data.clientId.matches('^[a-zA-Z0-9_-]{1,128}$')
+          && exists(/databases/$(database)/documents/clients/$(data.clientId))
+          && get(/databases/$(database)/documents/clients/$(data.clientId)).data.ownerId == request.auth.uid);
+    }
+
+    function isOwnedProposalOrEmpty(data) {
+      return !('proposalId' in data)
+        || data.proposalId == ''
+        || (data.proposalId is string
+          && data.proposalId.matches('^[a-zA-Z0-9_-]{1,128}$')
+          && exists(/databases/$(database)/documents/proposals/$(data.proposalId))
+          && get(/databases/$(database)/documents/proposals/$(data.proposalId)).data.ownerId == request.auth.uid);
+    }
+
+    function isValidLineItem(item) {
+      return item is map
+        && item.keys().hasAll(['title', 'description', 'qty', 'unitPrice'])
+        && item.keys().hasOnly(['title', 'description', 'qty', 'unitPrice'])
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 160
+        && item.description is string && item.description.size() <= 500
+        && item.qty is number && item.qty >= 1 && item.qty <= 10000
+        && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 100000000;
+    }
+
+    function isValidLineItems(items) {
+      return items is list
+        && items.size() >= 1
+        && items.size() <= 15
+        && (items.size() <= 0 || isValidLineItem(items[0]))
+        && (items.size() <= 1 || isValidLineItem(items[1]))
+        && (items.size() <= 2 || isValidLineItem(items[2]))
+        && (items.size() <= 3 || isValidLineItem(items[3]))
+        && (items.size() <= 4 || isValidLineItem(items[4]))
+        && (items.size() <= 5 || isValidLineItem(items[5]))
+        && (items.size() <= 6 || isValidLineItem(items[6]))
+        && (items.size() <= 7 || isValidLineItem(items[7]))
+        && (items.size() <= 8 || isValidLineItem(items[8]))
+        && (items.size() <= 9 || isValidLineItem(items[9]))
+        && (items.size() <= 10 || isValidLineItem(items[10]))
+        && (items.size() <= 11 || isValidLineItem(items[11]))
+        && (items.size() <= 12 || isValidLineItem(items[12]))
+        && (items.size() <= 13 || isValidLineItem(items[13]))
+        && (items.size() <= 14 || isValidLineItem(items[14]));
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll([
+          'ownerId', 'businessName', 'slug', 'ownerName', 'brandColor', 'language',
+          'defaultCurrency', 'plan', 'taxRate', 'withholdingRate', 'bookingTitle',
+          'bookingDurationMin', 'bookingPrice', 'bookingStartHour', 'bookingEndHour',
+          'bookingDays', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'businessName', 'slug', 'ownerName', 'email', 'brandColor', 'language',
+          'defaultCurrency', 'plan', 'taxRate', 'withholdingRate', 'iban', 'paymentLinkUrl',
+          'bookingTitle', 'bookingDurationMin', 'bookingPrice', 'bookingStartHour', 'bookingEndHour',
+          'bookingDays', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 64 && data.slug.matches('^[a-zA-Z0-9_-]+$')
+        && data.ownerName is string && data.ownerName.size() <= 100
+        && isOptionalString(data, 'email', 160)
+        && data.brandColor is string && data.brandColor.size() == 7 && data.brandColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.language is string && data.language in ['tr', 'en']
+        && isCurrency(data.defaultCurrency)
+        && data.plan is string && data.plan in ['free', 'pro', 'business']
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50
+        && data.withholdingRate is number && data.withholdingRate >= 0 && data.withholdingRate <= 50
+        && isOptionalString(data, 'iban', 64)
+        && isOptionalUrl(data, 'paymentLinkUrl', 300)
+        && data.bookingTitle is string && data.bookingTitle.size() >= 1 && data.bookingTitle.size() <= 120
+        && data.bookingDurationMin is int && data.bookingDurationMin >= 15 && data.bookingDurationMin <= 240
+        && data.bookingPrice is number && data.bookingPrice >= 0 && data.bookingPrice <= 1000000
+        && data.bookingStartHour is int && data.bookingStartHour >= 0 && data.bookingStartHour <= 23
+        && data.bookingEndHour is int && data.bookingEndHour >= 1 && data.bookingEndHour <= 24
+        && data.bookingEndHour > data.bookingStartHour
+        && data.bookingDays is list && data.bookingDays.size() <= 7
+        && data.bookingDays.hasOnly([0, 1, 2, 3, 4, 5, 6])
+        && data.bookingDays.toSet().size() == data.bookingDays.size()
+        && isValidIso(data.createdAt)
+        && isValidIso(data.updatedAt);
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'stage', 'dealValue', 'currency', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'company', 'email', 'phone', 'stage', 'dealValue', 'currency',
+          'source', 'notes', 'nextFollowUp', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isOptionalString(data, 'company', 120)
+        && isOptionalString(data, 'email', 160)
+        && isOptionalString(data, 'phone', 40)
+        && data.stage is string && data.stage in ['lead', 'contacted', 'proposal', 'negotiation', 'won', 'lost']
+        && data.dealValue is number && data.dealValue >= 0 && data.dealValue <= 100000000
+        && isCurrency(data.currency)
+        && data.source is string && data.source in ['organic', 'referral', 'booking', 'outbound', 'social']
+        && isOptionalString(data, 'notes', 2000)
+        && isOptionalString(data, 'nextFollowUp', 40)
+        && isValidIso(data.createdAt)
+        && isValidIso(data.updatedAt);
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientName', 'title', 'shareToken', 'status', 'currency', 'items',
+          'discountPercent', 'taxRate', 'subtotal', 'taxAmount', 'total', 'viewCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientId', 'clientName', 'clientEmail', 'title', 'shareToken', 'status',
+          'currency', 'items', 'discountPercent', 'taxRate', 'subtotal', 'taxAmount', 'total',
+          'scopeSummary', 'terms', 'validUntil', 'viewCount', 'lastViewedAt', 'signedAt',
+          'signerName', 'signatureDataUrl', 'signatureHash', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isOptionalString(data, 'clientId', 128)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && isOptionalString(data, 'clientEmail', 160)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.shareToken is string && data.shareToken.size() >= 16 && data.shareToken.size() <= 64
+        && data.shareToken.matches('^[a-zA-Z0-9_-]+$')
+        && data.status is string && data.status in ['draft', 'sent', 'viewed', 'signed', 'declined']
+        && isCurrency(data.currency)
+        && isValidLineItems(data.items)
+        && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000
+        && data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 100000000
+        && data.total is number && data.total >= 0 && data.total <= 100000000
+        && isOptionalString(data, 'scopeSummary', 4000)
+        && isOptionalString(data, 'terms', 2500)
+        && isOptionalString(data, 'validUntil', 40)
+        && data.viewCount is int && data.viewCount >= 0 && data.viewCount <= 1000000
+        && isOptionalString(data, 'lastViewedAt', 40)
+        && isOptionalString(data, 'signedAt', 40)
+        && isOptionalString(data, 'signerName', 120)
+        && isOptionalString(data, 'signatureDataUrl', 120000)
+        && isOptionalString(data, 'signatureHash', 128)
+        && isValidIso(data.createdAt)
+        && isValidIso(data.updatedAt);
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'ownerId', 'invoiceNumber', 'clientName', 'shareToken', 'status', 'currency',
+          'items', 'taxRate', 'withholdingRate', 'subtotal', 'taxAmount', 'withholdingAmount',
+          'total', 'issueDate', 'dueDate', 'paymentMethod', 'viewCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientId', 'proposalId', 'invoiceNumber', 'clientName', 'clientEmail',
+          'clientTaxId', 'shareToken', 'status', 'currency', 'items', 'taxRate', 'withholdingRate',
+          'subtotal', 'taxAmount', 'withholdingAmount', 'total', 'issueDate', 'dueDate',
+          'paidAt', 'paymentMethod', 'notes', 'viewCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isOptionalString(data, 'clientId', 128)
+        && isOptionalString(data, 'proposalId', 128)
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && isOptionalString(data, 'clientEmail', 160)
+        && isOptionalString(data, 'clientTaxId', 40)
+        && data.shareToken is string && data.shareToken.size() >= 16 && data.shareToken.size() <= 64
+        && data.shareToken.matches('^[a-zA-Z0-9_-]+$')
+        && data.status is string && data.status in ['draft', 'sent', 'paid', 'overdue']
+        && isCurrency(data.currency)
+        && isValidLineItems(data.items)
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50
+        && data.withholdingRate is number && data.withholdingRate >= 0 && data.withholdingRate <= 50
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000
+        && data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 100000000
+        && data.withholdingAmount is number && data.withholdingAmount >= 0 && data.withholdingAmount <= 100000000
+        && data.total is number && data.total >= 0 && data.total <= 100000000
+        && data.issueDate is string && data.issueDate.size() >= 8 && data.issueDate.size() <= 40
+        && data.dueDate is string && data.dueDate.size() >= 8 && data.dueDate.size() <= 40
+        && isOptionalString(data, 'paidAt', 40)
+        && data.paymentMethod is string && data.paymentMethod in ['card', 'iban', 'stripe', 'iyzico', 'cash']
+        && isOptionalString(data, 'notes', 1500)
+        && data.viewCount is int && data.viewCount >= 0 && data.viewCount <= 1000000
+        && isValidIso(data.createdAt)
+        && isValidIso(data.updatedAt);
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'ownerId', 'clientName', 'clientEmail', 'serviceTitle', 'date', 'startTime',
+          'durationMin', 'price', 'currency', 'status', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'clientName', 'clientEmail', 'clientPhone', 'serviceTitle', 'date',
+          'startTime', 'durationMin', 'price', 'currency', 'status', 'notes', 'source',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.clientEmail is string && data.clientEmail.size() >= 3 && data.clientEmail.size() <= 160
+        && isOptionalString(data, 'clientPhone', 40)
+        && data.serviceTitle is string && data.serviceTitle.size() >= 1 && data.serviceTitle.size() <= 120
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.startTime is string && data.startTime.matches('^[0-9]{2}:[0-9]{2}$')
+        && data.durationMin is int && data.durationMin >= 15 && data.durationMin <= 240
+        && data.price is number && data.price >= 0 && data.price <= 1000000
+        && isCurrency(data.currency)
+        && data.status is string && data.status in ['confirmed', 'completed', 'cancelled']
+        && isOptionalString(data, 'notes', 1000)
+        && data.source is string && data.source in ['public_link', 'manual']
+        && isValidIso(data.createdAt)
+        && isValidIso(data.updatedAt);
+    }
+
+    match /workspaces/{ownerId} {
+      allow get: if isOwner(ownerId);
+      allow list, delete: if false;
+      allow create: if isOwner(ownerId)
+        && request.resource.data.ownerId == ownerId
+        && request.resource.data.plan == 'free'
+        && request.resource.data.slug == 'ws-' + ownerId
+        && isValidWorkspace(request.resource.data);
+      allow update: if isOwner(ownerId)
+        && areImmutableFieldsUnchanged(['ownerId', 'plan', 'slug', 'createdAt'])
+        && isValidWorkspace(request.resource.data);
+    }
+
+    match /bookingSlugs/{slug} {
+      allow read, write: if false;
+    }
+
+    match /clients/{clientId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidClient(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidClient(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /proposals/{proposalId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && proposalId == request.resource.data.shareToken
+        && isOwnedClientOrEmpty(request.resource.data)
+        && request.resource.data.viewCount == 0
+        && request.resource.data.status in ['draft', 'sent']
+        && !('lastViewedAt' in request.resource.data)
+        && !('signedAt' in request.resource.data)
+        && !('signerName' in request.resource.data)
+        && !('signatureDataUrl' in request.resource.data)
+        && !('signatureHash' in request.resource.data)
+        && isValidProposal(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && resource.data.status != 'signed'
+        && (request.resource.data.status in ['draft', 'sent', 'declined']
+          || (resource.data.status == 'viewed' && request.resource.data.status == 'viewed'))
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'clientId', 'shareToken', 'viewCount', 'lastViewedAt',
+          'signedAt', 'signerName', 'signatureDataUrl', 'signatureHash', 'createdAt'
+        ])
+        && isValidProposal(request.resource.data);
+      allow delete: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && resource.data.status != 'signed';
+    }
+
+    match /invoices/{invoiceId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && invoiceId == request.resource.data.shareToken
+        && isOwnedClientOrEmpty(request.resource.data)
+        && isOwnedProposalOrEmpty(request.resource.data)
+        && request.resource.data.viewCount == 0
+        && isValidInvoice(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'clientId', 'proposalId', 'shareToken', 'viewCount', 'createdAt'])
+        && isValidInvoice(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /bookings/{bookingId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.source == 'manual'
+        && isValidBooking(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'source', 'createdAt'])
+        && isValidBooking(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /aiScripts/{scriptId} {
+      allow get, list, delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create, update: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
